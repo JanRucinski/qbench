@@ -1,0 +1,94 @@
+# Control experiment for RQ4. Run with:  qbench run configs/control_qwen.yaml
+#
+# Bielik 1.5B and 4.5B v3 were initialised from Qwen2.5 1.5B and 3B. Quantizing the original
+# Qwen2.5 Instruct checkpoints statically, exactly like the static Bielik variants (same levels,
+# llama-quantize from fp16, no importance matrix), separates the effect of the Polish adaptation
+# from the effect of model size. Prompts, datasets and settings are those of experiment.yaml.
+experiment:
+  name: control_qwen
+  output_dir: results
+  prompt_modes:
+  - zero_shot
+  - few_shot
+settings:
+  seed: 42
+  warmup: 3
+  max_new_tokens: 10
+  n_shots: 4
+  shot_max_chars: 600
+  n_ctx: 4096
+  n_gpu_layers: -1
+  allow_cpu_offload: false
+  prefix_cache: false
+  vram_poll_ms: 20
+  bootstrap: 1000
+  timeout_s: 10800
+  models_dir: D:/MAGISTER_data/models
+  hf_hub_cache: D:/MAGISTER_data/hf_cache/hub
+  llama_cpp_dir: tools/llama.cpp
+  flash_attn: 'off'
+datasets:
+- name: polemo2_in
+  source: hf
+  path: allegro/klej-polemo2-in
+  split: test
+  shots_split: train
+  text_field: sentence
+  label_field: target
+  detokenize: true
+  max_chars: 3000
+  primary_metric: accuracy
+  instruction: Określ wydźwięk (sentyment) poniższej opinii internetowej. pozytywny - opinia jednoznacznie pozytywna; negatywny
+    - opinia jednoznacznie negatywna; neutralny - tekst nie wyraża oceny; ambiwalentny - opinia zawiera zarówno elementy pozytywne,
+    jak i negatywne.
+  labels:
+    __label__meta_plus_m: pozytywny
+    __label__meta_minus_m: negatywny
+    __label__meta_zero: neutralny
+    __label__meta_amb: ambiwalentny
+- name: cbd
+  source: hf
+  path: allegro/klej-cbd
+  split: test
+  shots_split: train
+  text_field: sentence
+  label_field: target
+  primary_metric: f1:tak
+  instruction: Czy poniższy wpis z Twittera zawiera cyberprzemoc, wyzwiska, obelgi, nękanie, groźby lub mowę nienawiści wobec
+    osoby lub grupy? Odpowiedz tak lub nie.
+  labels:
+    '0': nie
+    '1': tak
+models:
+- name: qwen2.5-1.5b
+  family: qwen
+  params_b: 1.5
+  variants:
+  - backend: gguf
+    quant: Q8_0
+    reference: true
+    quantize_from: &id001
+      repo: Qwen/Qwen2.5-1.5B-Instruct-GGUF
+      file: '*fp16.gguf'
+  - backend: gguf
+    quants:
+    - Q4_K_M
+    - Q3_K_M
+    - Q2_K
+    quantize_from: *id001
+- name: qwen2.5-3b
+  family: qwen
+  params_b: 3.1
+  variants:
+  - backend: gguf
+    quant: Q8_0
+    reference: true
+    quantize_from: &id002
+      repo: Qwen/Qwen2.5-3B-Instruct-GGUF
+      file: '*fp16-0000?-of-00002.gguf'
+  - backend: gguf
+    quants:
+    - Q4_K_M
+    - Q3_K_M
+    - Q2_K
+    quantize_from: *id002

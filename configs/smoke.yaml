@@ -1,0 +1,29 @@
+# Fast end-to-end check of the pipeline without GPU, models or network access:
+#   qbench run configs/smoke.yaml
+experiment:
+  name: smoke
+  output_dir: results
+  prompt_modes: [zero_shot, few_shot]
+
+settings:
+  warmup: 1
+  n_shots: 2
+  bootstrap: 200
+
+datasets:
+  - name: tiny_sentiment
+    source: jsonl
+    path: tests/data/tiny_{split}.jsonl
+    split: test
+    shots_split: train
+    primary_metric: macro_f1
+    instruction: Określ wydźwięk opinii.
+    labels: {pos: pozytywny, neg: negatywny}
+
+models:
+  - name: fake-model
+    params_b: 1.0
+    variants:
+      - {backend: dummy, quant: fp16, bits: 16, reference: true}
+      - {backend: dummy, quants: [Q8_0, Q4_K_M], bits: 4}
+      - {backend: dummy, quant: too-big, simulate_oom: true}

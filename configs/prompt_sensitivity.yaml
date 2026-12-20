@@ -1,0 +1,151 @@
+# Prompt-sensitivity mini-experiment. Run with:  qbench run configs/prompt_sensitivity.yaml
+#
+# Two paraphrases (P1: reworded instruction with the same label definitions, P2: minimal instruction)
+# of the main-study prompts (P0, configs/experiment.yaml), zero-shot only, on a subset of variants
+# that spans model sizes and precision levels. System prompt, labels and parser are unchanged.
+#
+# Hardware target: NVIDIA RTX 3070 Ti, 8 GB VRAM (consumer GPU).
+# Variants that are expected NOT to fit (e.g. fp16 of a 4.5B model) are kept on purpose:
+# "does not fit" (status: oom) is itself a result of the cost analysis.
+
+experiment:
+  name: prompt_sens
+  output_dir: results
+  prompt_modes: [zero_shot]
+
+settings:
+  seed: 42
+  warmup: 3
+  max_new_tokens: 10
+  n_shots: 4               # few-shot: 1 demonstration per class for 4-class PolEmo, 2 per class for CBD
+  shot_max_chars: 600
+  n_ctx: 4096
+  n_gpu_layers: -1         # full GPU offload; partial offload would be a different experiment
+  allow_cpu_offload: false
+  prefix_cache: false
+  vram_poll_ms: 20
+  bootstrap: 1000
+  timeout_s: 10800
+  # Model storage: ~165 GB in total -> 1.4 TB HDD (D:). Only load_time_s is affected by the
+  # HDD; inference runs entirely from VRAM. All models live on the same disk, so load times
+  # remain comparable between models.
+  models_dir: D:/MAGISTER_data/models        # locally quantized GGUF files
+  hf_hub_cache: D:/MAGISTER_data/hf_cache/hub
+  llama_cpp_dir: tools/llama.cpp   # official llama.cpp release (llama-server, llama-quantize); b13171
+  flash_attn: "off"
+
+datasets:
+- name: polemo2_in_p1
+  source: hf
+  path: allegro/klej-polemo2-in
+  split: test
+  shots_split: train
+  text_field: sentence
+  label_field: target
+  detokenize: true
+  max_chars: 3000
+  primary_metric: accuracy
+  instruction: Przeczytaj poniższą recenzję i przypisz jej jedną kategorię wydźwięku. pozytywny - autor ocenia opisywany obiekt dobrze; negatywny - autor ocenia opisywany obiekt źle; neutralny - tekst nie
+    zawiera żadnej oceny; ambiwalentny - w tekście są zarówno pochwały, jak i zarzuty.
+  labels: &id001
+    __label__meta_plus_m: pozytywny
+    __label__meta_minus_m: negatywny
+    __label__meta_zero: neutralny
+    __label__meta_amb: ambiwalentny
+- name: polemo2_in_p2
+  source: hf
+  path: allegro/klej-polemo2-in
+  split: test
+  shots_split: train
+  text_field: sentence
+  label_field: target
+  detokenize: true
+  max_chars: 3000
+  primary_metric: accuracy
+  instruction: Jaki jest wydźwięk tej opinii?
+  labels: *id001
+- name: cbd_p1
+  source: hf
+  path: allegro/klej-cbd
+  split: test
+  shots_split: train
+  text_field: sentence
+  label_field: target
+  primary_metric: f1:tak
+  instruction: Oceń, czy poniższy tweet jest szkodliwy, to znaczy czy kogoś obraża, poniża, nęka, zastrasza lub szerzy nienawiść. Odpowiedz tak lub nie.
+  labels: &id002
+    '0': nie
+    '1': tak
+- name: cbd_p2
+  source: hf
+  path: allegro/klej-cbd
+  split: test
+  shots_split: train
+  text_field: sentence
+  label_field: target
+  primary_metric: f1:tak
+  instruction: Czy ten tweet jest obraźliwy? Odpowiedz tak lub nie.
+  labels: *id002
+models:
+- name: bielik-1.5b-v3
+  family: bielik
+  params_b: 1.6
+  variants:
+  - backend: gguf
+    quant: Q8_0
+    reference: true
+    repo: speakleash/Bielik-1.5B-v3.0-Instruct-GGUF
+    file: '*Q8_0.gguf'
+  - backend: gguf
+    quants:
+    - Q4_K_M
+    quantize_from:
+      repo: speakleash/Bielik-1.5B-v3.0-Instruct-GGUF
+      file: '*fp16.gguf'
+  - backend: gguf
+    quants:
+    - Q3_K_M
+    quantize_from:
+      repo: speakleash/Bielik-1.5B-v3.0-Instruct-GGUF
+      file: '*fp16.gguf'
+    imatrix:
+      calibration: data/calibration_pl_wiki.txt
+      model:
+        repo: speakleash/Bielik-1.5B-v3.0-Instruct-GGUF
+        file: '*Q8_0.gguf'
+      chunks: 200
+      ctx: 512
+- name: bielik-4.5b-v3
+  family: bielik
+  params_b: 4.8
+  variants:
+  - backend: gguf
+    quant: Q8_0
+    reference: true
+    repo: speakleash/Bielik-4.5B-v3.0-Instruct-GGUF
+    file: '*Q8_0.gguf'
+  - backend: gguf
+    quants:
+    - Q4_K_M
+    quantize_from:
+      repo: speakleash/Bielik-4.5B-v3.0-Instruct-GGUF
+      file: '*fp16.gguf'
+- name: pllum-8b
+  family: pllum
+  params_b: 8.0
+  variants:
+  - backend: gguf
+    repo: mradermacher/Llama-PLLuM-8B-instruct-GGUF
+    file: '*.{quant}.gguf'
+    quants:
+    - Q4_K_M
+- name: qwen2.5-7b
+  family: qwen
+  params_b: 7.6
+  variants:
+  - backend: gguf
+    repo: bartowski/Qwen2.5-7B-Instruct-GGUF
+    file: '*-{quant}.gguf'
+    quants:
+    - Q4_K_M
+    - Q2_K

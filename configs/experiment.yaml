@@ -1,0 +1,153 @@
+# Main experiment of the thesis. Run with:  qbench run configs/experiment.yaml
+#
+# Hardware target: NVIDIA RTX 3070 Ti, 8 GB VRAM (consumer GPU).
+# Variants that are expected NOT to fit (e.g. fp16 of a 4.5B model) are kept on purpose:
+# "does not fit" (status: oom) is itself a result of the cost analysis.
+
+experiment:
+  name: main
+  output_dir: results
+  prompt_modes: [zero_shot, few_shot]
+
+settings:
+  seed: 42
+  warmup: 3
+  max_new_tokens: 10
+  n_shots: 4               # few-shot: 1 demonstration per class for 4-class PolEmo, 2 per class for CBD
+  shot_max_chars: 600
+  n_ctx: 4096
+  n_gpu_layers: -1         # full GPU offload; partial offload would be a different experiment
+  allow_cpu_offload: false
+  prefix_cache: false
+  vram_poll_ms: 20
+  bootstrap: 1000
+  timeout_s: 10800
+  # Model storage: ~165 GB in total -> 1.4 TB HDD (D:). Only load_time_s is affected by the
+  # HDD; inference runs entirely from VRAM. All models live on the same disk, so load times
+  # remain comparable between models.
+  models_dir: D:/MAGISTER_data/models        # locally quantized GGUF files
+  hf_hub_cache: D:/MAGISTER_data/hf_cache/hub
+  llama_cpp_dir: tools/llama.cpp   # official llama.cpp release (llama-server, llama-quantize); b13171
+  flash_attn: "off"
+
+datasets:
+  # KLEJ PolEmo2.0-IN: sentiment of online reviews (medicine, hotels), 4 classes, 722 test ex.
+  - name: polemo2_in
+    source: hf
+    path: allegro/klej-polemo2-in
+    split: test
+    shots_split: train
+    text_field: sentence
+    label_field: target
+    detokenize: true       # KLEJ text is pre-tokenised ("była m ."), restore natural form
+    max_chars: 3000
+    primary_metric: accuracy   # KLEJ benchmark metric for PolEmo
+    instruction: >-
+      Określ wydźwięk (sentyment) poniższej opinii internetowej.
+      pozytywny - opinia jednoznacznie pozytywna;
+      negatywny - opinia jednoznacznie negatywna;
+      neutralny - tekst nie wyraża oceny;
+      ambiwalentny - opinia zawiera zarówno elementy pozytywne, jak i negatywne.
+    labels:                # raw dataset label -> label word shown to / expected from the model
+      __label__meta_plus_m: pozytywny
+      __label__meta_minus_m: negatywny
+      __label__meta_zero: neutralny
+      __label__meta_amb: ambiwalentny
+
+  # KLEJ CBD (PolEval 2019 Task 6): harmful tweets detection, binary, 1000 test ex. (13% positive)
+  - name: cbd
+    source: hf
+    path: allegro/klej-cbd
+    split: test
+    shots_split: train
+    text_field: sentence
+    label_field: target
+    primary_metric: "f1:tak"   # KLEJ metric: F1 of the positive (harmful) class
+    # Prompt chosen in a pilot on 100 balanced TRAIN examples (2026-12-13), not on test data:
+    #   labels neutralny/szkodliwy: F1 0.00 (1.5B) / 0.36 (4.5B) - models almost never pick "szkodliwy"
+    #   labels obraźliwy/nieobraźliwy: F1 0.25 / 0.17
+    #   yes/no question (below):      F1 0.67 / 0.86
+    instruction: >-
+      Czy poniższy wpis z Twittera zawiera cyberprzemoc, wyzwiska, obelgi, nękanie,
+      groźby lub mowę nienawiści wobec osoby lub grupy? Odpowiedz tak lub nie.
+    labels:
+      "0": nie
+      "1": tak
+
+# Each model lists its variants. `quants: [...]` expands into one variant per level.
+# `params_b` (billions of parameters) is used to compute effective bits per weight.
+# `reference: true` marks the variant that others are compared to (McNemar test);
+# if it does not run (oom), the successful variant with the most bits is used instead.
+models:
+  - name: bielik-1.5b-v3
+    family: bielik
+    params_b: 1.6
+    hf_id: speakleash/Bielik-1.5B-v3.0-Instruct       # gated (auto-accept): `hf auth login`
+    variants:
+      - {backend: hf, quant: fp16, reference: true}
+      - {backend: hf, quants: [int8, nf4, fp4]}
+      - {backend: gguf, quant: Q8_0, repo: speakleash/Bielik-1.5B-v3.0-Instruct-GGUF, file: "*Q8_0.gguf"}
+      - backend: gguf
+        quants: [Q6_K, Q5_K_M, Q4_K_M, Q3_K_M, Q2_K]
+        quantize_from: {repo: speakleash/Bielik-1.5B-v3.0-Instruct-GGUF, file: "*fp16.gguf"}
+      # Same quantization calibrated with an importance matrix (label suffix "-imx").
+      # Static Bielik Q2_K/Q3_K_M collapsed to gibberish in the first run; the Qwen GGUFs
+      # (bartowski) are imatrix-calibrated, PLLuM (mradermacher, non-i1) are static.
+      - backend: gguf
+        quants: [Q4_K_M, Q3_K_M, Q2_K, IQ2_M]
+        quantize_from: {repo: speakleash/Bielik-1.5B-v3.0-Instruct-GGUF, file: "*fp16.gguf"}
+        imatrix: &imx_bielik15
+          calibration: data/calibration_pl_wiki.txt   # scripts/make_calibration.py
+          model: {repo: speakleash/Bielik-1.5B-v3.0-Instruct-GGUF, file: "*Q8_0.gguf"}
+          chunks: 200
+          ctx: 512
+
+  - name: bielik-4.5b-v3
+    family: bielik
+    params_b: 4.8
+    hf_id: speakleash/Bielik-4.5B-v3.0-Instruct
+    variants:
+      - {backend: hf, quant: fp16}                     # ~9.6 GB -> expected oom on 8 GB
+      - {backend: hf, quants: [int8, nf4, fp4]}
+      - {backend: gguf, quant: Q8_0, reference: true, repo: speakleash/Bielik-4.5B-v3.0-Instruct-GGUF, file: "*Q8_0.gguf"}
+      - backend: gguf
+        quants: [Q6_K, Q5_K_M, Q4_K_M, Q3_K_M, Q2_K]
+        quantize_from: {repo: speakleash/Bielik-4.5B-v3.0-Instruct-GGUF, file: "*fp16.gguf"}
+      - backend: gguf
+        quants: [Q4_K_M, Q3_K_M, Q2_K, IQ2_M]
+        quantize_from: {repo: speakleash/Bielik-4.5B-v3.0-Instruct-GGUF, file: "*fp16.gguf"}
+        imatrix:      # forward passes on Q8_0: fp16 (9.6 GB) does not fit 8 GB VRAM
+          <<: *imx_bielik15
+          model: {repo: speakleash/Bielik-4.5B-v3.0-Instruct-GGUF, file: "*Q8_0.gguf"}
+
+  - name: pllum-8b
+    family: pllum
+    params_b: 8.0
+    hf_id: CYFRAGOVPL/Llama-PLLuM-8B-instruct-2412
+    variants:
+      - {backend: hf, quants: [int8, nf4]}             # int8 ~8.5 GB -> expected oom
+      - backend: gguf
+        repo: mradermacher/Llama-PLLuM-8B-instruct-GGUF
+        file: "*.{quant}.gguf"
+        quants: [Q8_0, Q6_K, Q5_K_M, Q4_K_M, Q3_K_M, Q2_K]
+
+  - name: qwen2.5-7b
+    family: qwen
+    params_b: 7.6
+    hf_id: Qwen/Qwen2.5-7B-Instruct
+    variants:
+      - {backend: hf, quants: [int8, nf4]}
+      - backend: gguf
+        repo: bartowski/Qwen2.5-7B-Instruct-GGUF
+        file: "*-{quant}.gguf"
+        quants: [Q8_0, Q6_K, Q5_K_M, Q4_K_M, Q3_K_M, Q2_K, IQ2_M]
+
+  # Upper bound: largest Polish model that can still fit 8 GB only after aggressive quantization.
+  - name: bielik-11b-v2.3
+    family: bielik
+    params_b: 11.2
+    variants:
+      - backend: gguf
+        repo: speakleash/Bielik-11B-v2.3-Instruct-GGUF
+        file: "*Instruct.{quant}.gguf"
+        quants: [Q4_K_M, Q5_K_M]
