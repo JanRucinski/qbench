@@ -1,0 +1,71 @@
+# Context-length check for Bielik 11B (review follow-up). Run with:  qbench run configs/ctx2048_bielik11b.yaml
+#
+# llama-server reserves the KV cache for the whole context when it loads the model. With the
+# 4,096-token context of experiment.yaml, Bielik 11B Q4_K_M fitted in only one of four settings.
+# The longest prompt in the study is about 1,850 tokens, so a 2,048-token context is enough for
+# every example; this run checks whether the 11B variants then fit in 8 GB. All other settings,
+# prompts and datasets are those of experiment.yaml.
+experiment:
+  name: ctx2048
+  output_dir: results
+  prompt_modes:
+  - zero_shot
+  - few_shot
+settings:
+  seed: 42
+  warmup: 3
+  max_new_tokens: 10
+  n_shots: 4
+  shot_max_chars: 600
+  n_ctx: 2048
+  n_gpu_layers: -1
+  allow_cpu_offload: false
+  prefix_cache: false
+  vram_poll_ms: 20
+  bootstrap: 1000
+  timeout_s: 10800
+  models_dir: D:/MAGISTER_data/models
+  hf_hub_cache: D:/MAGISTER_data/hf_cache/hub
+  llama_cpp_dir: tools/llama.cpp
+  flash_attn: 'off'
+datasets:
+- name: polemo2_in
+  source: hf
+  path: allegro/klej-polemo2-in
+  split: test
+  shots_split: train
+  text_field: sentence
+  label_field: target
+  detokenize: true
+  max_chars: 3000
+  primary_metric: accuracy
+  instruction: Określ wydźwięk (sentyment) poniższej opinii internetowej. pozytywny - opinia jednoznacznie pozytywna; negatywny
+    - opinia jednoznacznie negatywna; neutralny - tekst nie wyraża oceny; ambiwalentny - opinia zawiera zarówno elementy pozytywne,
+    jak i negatywne.
+  labels:
+    __label__meta_plus_m: pozytywny
+    __label__meta_minus_m: negatywny
+    __label__meta_zero: neutralny
+    __label__meta_amb: ambiwalentny
+- name: cbd
+  source: hf
+  path: allegro/klej-cbd
+  split: test
+  shots_split: train
+  text_field: sentence
+  label_field: target
+  primary_metric: f1:tak
+  instruction: Czy poniższy wpis z Twittera zawiera cyberprzemoc, wyzwiska, obelgi, nękanie, groźby lub mowę nienawiści wobec
+    osoby lub grupy? Odpowiedz tak lub nie.
+  labels:
+    '0': nie
+    '1': tak
+models:
+- name: bielik-11b-v2.3
+  family: bielik
+  params_b: 11.2
+  variants:
+  - backend: gguf
+    repo: speakleash/Bielik-11B-v2.3-Instruct-GGUF
+    file: "*Instruct.{quant}.gguf"
+    quants: [Q4_K_M, Q5_K_M]

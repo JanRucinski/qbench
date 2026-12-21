@@ -28,10 +28,21 @@ COSTS = {
 
 # --- collection -----------------------------------------------------------------
 
+# Exact parameter counts (safetensors metadata of the original checkpoints on Hugging Face).
+# ``params_b`` in the configuration is a rounded label; effective bits per weight use these
+# counts when available, so that a format never appears to use fewer bits than it stores.
+PARAMS_EXACT = {
+    "bielik-1.5b-v3": 1_596_507_648, "bielik-4.5b-v3": 4_757_260_288, "bielik-11b-v2.3": 11_168_796_672,
+    "pllum-8b": 8_030_277_632, "qwen2.5-7b": 7_615_616_512,
+    "qwen2.5-1.5b": 1_543_714_304, "qwen2.5-3b": 3_085_938_688,
+}
+
+
 def _flatten(s: dict) -> dict:
     m, p, mem, info = s.get("metrics", {}), s.get("performance", {}), s.get("memory", {}), s.get("model_info", {})
     size_mb = info.get("file_size_mb") or info.get("footprint_mb")
     params_b = s.get("params_b")
+    n_params = PARAMS_EXACT.get(s["model"]) or (params_b * 1e9 if params_b else None)
     row = {
         "job_id": s["job_id"], "model": s["model"], "family": s.get("family"), "params_b": params_b,
         "variant": s["variant"], "backend": s["backend"], "quant": s.get("quant"),
@@ -43,7 +54,8 @@ def _flatten(s: dict) -> dict:
         "accuracy": m.get("accuracy"), "macro_f1": m.get("macro_f1"), "weighted_f1": m.get("weighted_f1"),
         "invalid_rate": m.get("invalid_rate"),
         "model_size_mb": size_mb,
-        "bits_effective": s.get("bits") or (size_mb * MB * 8 / (params_b * 1e9) if size_mb and params_b else None),
+        "bits_effective": s.get("bits") or (size_mb * MB * 8 / n_params if size_mb and n_params else None),
+        "baseline_vram_mb": mem.get("baseline_used_mb"),
         "peak_vram_mb": mem.get("peak_vram_delta_mb"),
         "peak_vram_abs_mb": mem.get("peak_vram_abs_mb"),
         "after_load_vram_mb": mem.get("after_load_delta_mb"),
@@ -72,15 +84,27 @@ def collect(root: Path) -> pd.DataFrame:
 
 # --- Pareto front ---------------------------------------------------------------
 
-def pareto_front(df: pd.DataFrame, quality: str, cost: str) -> pd.DataFrame:
-    """Configurations not dominated by any other (higher-or-equal quality at lower-or-equal cost)."""
-    d = df.dropna(subset=[quality, cost]).sort_values([cost, quality], ascending=[True, False])
-    keep, best = [], -np.inf
-    for idx, row in d.iterrows():
-        if row[quality] > best:
-            keep.append(idx)
-            best = row[quality]
-    return d.loc[keep]
+def pareto_front(df: pd.DataFrame, quality: str, cost: str, eps: float = 0.0) -> pd.DataFrame:
+    """Configurations not dominated by any other (higher-or-equal quality at lower-or-equal cost).
+
+    With ``eps`` > 0, costs that differ by less than this relative tolerance count as equal
+    (epsilon-dominance): a configuration is then dominated by another one of higher quality whose
+    cost is at most (1 + eps) times its own, so that measurement noise in the cost (e.g. identical
+    file sizes, latency steps of a millisecond) does not put near-duplicates on the front."""
+    d = df.dropna(subset=[quality, cost])
+    if eps <= 0:
+        d = d.sort_values([cost, quality], ascending=[True, False])
+        keep, best = [], -np.inf
+        for idx, row in d.iterrows():
+            if row[quality] > best:
+                keep.append(idx)
+                best = row[quality]
+        return d.loc[keep]
+    q, c = d[quality].to_numpy(), d[cost].to_numpy()
+    keep = [i for i in range(len(d))
+            if not any(j != i and q[j] >= q[i] and c[j] <= c[i] * (1 + eps) and (q[j] > q[i] or c[j] < c[i])
+                       for j in range(len(d)))]
+    return d.iloc[keep].sort_values(cost)
 
 
 # --- trivial baseline ----------------------------------------------------------------
